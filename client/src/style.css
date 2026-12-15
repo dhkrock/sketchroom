@@ -100,8 +100,13 @@ button.on { background: var(--ink); color: var(--tray); }
 .link:hover { background: none; color: var(--red); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #999; display: inline-block; }
 .dot.online { background: #3f9b5d; }
-.dot.offline, .dot.connecting { background: #d9a23b; }
+.dot.offline, .dot.connecting, .dot.waking { background: #d9a23b; }
+.dot.waking, .dot.offline { animation: blink 1.6s steps(2, jump-none) infinite; }
+.dot.unreachable, .dot.full { background: var(--red); }
+.dot.paused { background: transparent; box-shadow: inset 0 0 0 1.5px #8a8a84; }
 .dot.local { background: #6a8fb3; }
+@keyframes blink { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .dot { animation: none !important; } }
 .status { font-size: 13px; color: #555; }
 
 .me, .person {
@@ -124,20 +129,45 @@ button.on { background: var(--ink); color: var(--tray); }
   outline: none;
 }
 
-.banner, .note {
+/* notices stack up from the bottom edge of the mat, newest toast on top */
+.notices {
   position: absolute;
   left: 50%;
+  bottom: 14px;
   transform: translateX(-50%);
+  width: min(560px, calc(100% - 24px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.banner, .note {
   background: var(--paper);
   border: 1.5px solid var(--ink);
   margin: 0;
   padding: 8px 12px;
-  max-width: min(560px, calc(100% - 24px));
   font-size: 14px;
+  pointer-events: auto;
 }
-.banner { bottom: 14px; }
+.banner { position: relative; padding-right: 34px; width: 100%; }
 .banner a { color: var(--ink); font-weight: 700; }
-.note { bottom: 80px; background: var(--ink); color: var(--paper); }
+.banner.alert { border-left: 6px solid var(--red); }
+.banner-actions { display: block; margin-top: 6px; }
+.banner .close {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  border: 0;
+  background: none;
+  font: 700 20px/1 var(--cond);
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: #6b6457;
+}
+.banner .close:hover { color: var(--red); }
+.note { background: var(--ink); color: var(--paper); max-width: 100%; }
 
 @media (max-width: 700px) {
   .shell { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }

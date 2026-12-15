@@ -68,4 +68,17 @@ says so on screen. To draw across devices, deploy the server: it's a single Dock
 (`Dockerfile`, and a `render.yaml` for Render's free tier), and you can point the Pages copy at it by setting
 a `VITE_WS_URL` repository variable, or by adding `?server=wss://your-host/ws` to the URL.
 
+A free Render server sleeps after 15 minutes with no traffic and takes about a minute to wake. The client
+plans for that:
+
+- If the server doesn't answer within 2.5 seconds, tabs start syncing with each other and the client keeps
+  knocking in the background (backing off to every 10 seconds). When the server comes up, the board goes
+  live and everything drawn in the meantime is sent.
+- A tab nobody has touched for 10 minutes, or one in the background, stops reconnecting until someone comes
+  back, so a forgotten tab doesn't keep the server awake and use up the free hours.
+- Boards live in the server's memory. Each server run has a boot id; a client that sees a new one after a
+  restart says how many strokes, by people who aren't connected, are now only on its screen.
+- What's going on is shown at the bottom of the board: waking up, connection lost, paused while you're
+  away, server not answering, server full. Each can be closed.
+
 MIT licensed.

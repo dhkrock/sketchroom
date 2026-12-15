@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Board, type Op, type Tool } from "../../shared/board";
 import { PALETTE, SIZES, makeId, type Peer, type ServerMsg } from "../../shared/protocol";
 import { randomId, randomName, randomRoom } from "./names";
@@ -55,6 +55,8 @@ export function App() {
   const [peers, setPeers] = useState<Map<string, Peer>>(new Map());
   const [confirmClear, setConfirmClear] = useState(false);
   const [note, setNote] = useState("");
+  const [alert, setAlert] = useState(""); // something worth acting on; stays until dismissed
+  const [banner, setBanner] = useState<Status | null>(null); // which status the bottom banner is showing
   const [zoomPct, setZoomPct] = useState(100);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -71,6 +73,9 @@ export function App() {
   const nameRef = useRef(name);
   nameRef.current = name;
   const statusRef = useRef<Status>("connecting");
+  const boot = useRef<string | null>(null); // which run of the server we last saw
+  const wasOnline = useRef(false);
+  const leftOnline = useRef(0); // when we last stopped being live
   const peersRef = useRef(peers);
   peersRef.current = peers;
   const settings = useRef({ mode, color, size: SIZES[sizeIdx] });
@@ -118,10 +123,31 @@ export function App() {
             s.chunks.forEach((pts, seq) => pts && transport.current?.send({ type: "op", op: { t: "points", id, seq, pts } }));
             if (s.total !== null) transport.current?.send({ type: "op", op: { t: "end", id, chunks: s.total } });
           }
+          // A different boot id means the server started over with empty boards
+          // (free hosting puts it to sleep when nobody's drawing). Everyone still
+          // connected sends their strokes back up; strokes by anyone who isn't
+          // are only on the screens of people who had them.
+          if (msg.boot) {
+            if (boot.current && boot.current !== msg.boot) {
+              const connected = new Set([me.current, before, ...msg.peers.map((p) => p.id)]);
+              let stranded = 0;
+              for (const id of board.strokes.keys()) {
+                if (!onServer.has(id) && !connected.has(id.slice(0, id.lastIndexOf("-")))) stranded++;
+              }
+              if (stranded) {
+                alertRef.current(
+                  `The server restarted and its copy of the board was wiped. Your drawing has been sent back, but ` +
+                  (stranded === 1 ? "1 stroke by someone who isn't connected right now is" : `${stranded.toLocaleString()} strokes by people who aren't connected right now are`) +
+                  " only on your screen until they come back. Save a .png to keep a copy.",
+                );
+              }
+            }
+            boot.current = msg.boot;
+          }
           // The server's list is the whole truth; anyone who left while we were
           // away is gone. Tab-to-tab mode only ever learns about people one by one.
           setPeers((prev) => {
-            const next = statusRef.current === "local" ? new Map(prev) : new Map<string, Peer>();
+            const next = statusRef.current !== "online" ? new Map(prev) : new Map<string, Peer>();
             for (const p of msg.peers) next.set(p.id, p);
             return next;
           });
@@ -158,14 +184,30 @@ export function App() {
           return;
         }
         case "error":
-          console.warn("server:", msg.message);
-          if (/full/.test(msg.message)) flashRef.current(msg.message);
+          console.warn("server:", msg.message); // "full" also closes the socket, and the banner says so
       }
     };
     transport.current = connect(
       // read fresh on every (re)connect, so a rename or a new id isn't lost
       () => ({ type: "hello", room, name: nameRef.current, color: myColor, clientId: me.current }),
-      { message: onMessage, status: (st) => { statusRef.current = st; setStatus(st); } },
+      {
+        message: onMessage,
+        status: (st) => {
+          const prev = statusRef.current;
+          if (st === prev) return;
+          statusRef.current = st;
+          setStatus(st);
+          if (prev === "online") leftOnline.current = Date.now();
+          if (st !== "online") return;
+          if (!wasOnline.current) {
+            // only worth saying if we'd told them we were waiting
+            if (prev !== "connecting") flashRef.current("The server's awake and you're live: anyone with the link sees this board now.");
+          } else if (Date.now() - leftOnline.current > 3000) {
+            flashRef.current("Back online. Anything you drew meanwhile has been sent.");
+          }
+          wasOnline.current = true;
+        },
+      },
       () => board.snapshot(),
     );
     return () => transport.current?.close();
@@ -288,12 +330,23 @@ export function App() {
     });
   }, [board, room]);
 
+  const noteTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const flash = (text: string) => {
     setNote(text);
-    setTimeout(() => setNote(""), 2200);
+    clearTimeout(noteTimer.current);
+    noteTimer.current = setTimeout(() => setNote(""), Math.max(2200, text.length * 60)); // time to read it
   };
   const flashRef = useRef(flash);
   flashRef.current = flash;
+  const alertRef = useRef(setAlert);
+
+  // Status banners. A short drop shouldn't flash one up, so "offline" waits a few
+  // seconds; a closed banner stays closed until the status changes.
+  useEffect(() => {
+    setBanner(null);
+    const t = setTimeout(() => setBanner(status), status === "offline" ? 3000 : 0);
+    return () => clearTimeout(t);
+  }, [status]);
 
   const copyInvite = async () => {
     try {
@@ -501,9 +554,43 @@ export function App() {
   const people = [...peers.values()];
   const statusText: Record<Status, string> = {
     connecting: "connecting…",
+    waking: "waking the server…",
     online: "live",
     offline: "reconnecting… (keep drawing, it'll sync)",
+    unreachable: "server not answering, still trying",
+    paused: "paused while you're away",
+    full: "server full, tabs only",
     local: "tab-to-tab mode",
+  };
+  const repo = <a href="https://github.com/dhkrock/sketchroom">repo</a>;
+  const banners: Partial<Record<Status, ReactNode>> = {
+    waking: <>
+      Waking up the sync server. It sleeps when nobody's drawing and takes about a minute to start. Go ahead
+      and draw: other tabs in this browser see it now, and everyone will once the server's up.
+    </>,
+    unreachable: <>
+      The sync server still isn't answering, so for now this room only syncs between tabs in this browser.
+      It keeps trying in the background, and what you draw is sent as soon as it answers.
+    </>,
+    offline: <>
+      Lost the connection to the sync server. Keep drawing; it'll be sent when the connection's back. If the
+      server fell asleep, waking it takes about a minute.
+    </>,
+    paused: wasOnline.current ? <>
+      Disconnected while you were away, and not reconnecting until you're back so the server can sleep. Move
+      the mouse or press a key to reconnect.
+    </> : <>
+      Stopped waiting for the sync server while you were away. Move the mouse or press a key to try again.
+    </>,
+    full: <>
+      The sync server is full right now, so this room only syncs between tabs in this browser. It'll try
+      again every minute.
+    </>,
+    local: <>
+      There's no sync server behind this copy of the page, so this room only syncs between tabs in
+      this browser. Open the same link in a second tab to see it. For drawing across devices, run the
+      server from the {repo}.
+    </>,
   };
 
   return (
@@ -562,6 +649,9 @@ export function App() {
         <p className="tiny">
           scroll to zoom ({zoomPct}%) · space-drag or right-drag to pan · 0 resets
         </p>
+        {status === "online" && (
+          <p className="tiny">the server keeps boards in memory, so a restart wipes its copy: save a .png to keep one</p>
+        )}
       </aside>
 
       <main className="desk">
@@ -584,14 +674,24 @@ export function App() {
           </div>
         </header>
 
-        {status === "local" && (
-          <p className="banner">
-            There's no sync server behind this copy of the page, so this room only syncs between tabs in
-            this browser. Open the same link in a second tab to see it. For drawing across devices, run the
-            server from the <a href="https://github.com/dhkrock/sketchroom">repo</a>.
-          </p>
-        )}
-        {note && <p className="note">{note}</p>}
+        <div className="notices" role="status" aria-live="polite">
+          {note && <p className="note">{note}</p>}
+          {alert && (
+            <p className="banner alert">
+              {alert}
+              <span className="banner-actions">
+                <button className="link" onClick={exportPng}>save .png</button>
+                <button className="close" onClick={() => setAlert("")} aria-label="Close this notice">×</button>
+              </span>
+            </p>
+          )}
+          {banner === status && banners[status] && (
+            <p className="banner">
+              {banners[status]}
+              <button className="close" onClick={() => setBanner(null)} aria-label="Close this notice">×</button>
+            </p>
+          )}
+        </div>
       </main>
     </div>
   );

@@ -13,7 +13,8 @@ export type ClientMsg =
   | { type: "rename"; name: string };
 
 export type ServerMsg =
-  | { type: "welcome"; you: string; snapshot: Snapshot; peers: Peer[] }
+  // boot changes whenever the server process starts over (and its boards with it)
+  | { type: "welcome"; you: string; snapshot: Snapshot; peers: Peer[]; boot?: string }
   | { type: "op"; op: Op; from: string }
   | { type: "peer"; peer: Peer }
   | { type: "cursor"; id: string; x: number; y: number }

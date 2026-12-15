@@ -33,9 +33,11 @@ export class Room {
 
 export class RoomServer {
   readonly rooms = new Map<string, Room>();
+  /** Boards only live in memory; clients compare this to notice a restart wiped them. */
+  readonly boot = randomBytes(4).toString("hex");
   private sweeper: ReturnType<typeof setInterval>;
 
-  constructor() {
+  constructor(private readonly maxRooms = MAX_ROOMS) {
     this.sweeper = setInterval(() => this.sweep(), 60_000);
     this.sweeper.unref?.();
   }
@@ -83,11 +85,11 @@ export class RoomServer {
       if (msg.type === "hello") {
         if (client.room) return;
         let room = this.rooms.get(msg.room);
-        if (!room && this.rooms.size >= MAX_ROOMS) {
+        if (!room && this.rooms.size >= this.maxRooms) {
           this.sweep(Date.now(), 10 * 60_000); // rooms left empty for 10 minutes make way first
-          if (this.rooms.size >= MAX_ROOMS) {
+          if (this.rooms.size >= this.maxRooms) {
             send({ type: "error", message: "the server is full right now; try again later" });
-            socket.close();
+            socket.close(1013, "full"); // 1013: try again later
             return;
           }
         }
@@ -109,6 +111,7 @@ export class RoomServer {
           you: client.peer.id,
           snapshot: room.board.snapshot(),
           peers: [...room.clients].filter((c) => c !== client).map((c) => c.peer),
+          boot: this.boot,
         });
         room.broadcast({ type: "peer", peer: client.peer }, client);
         return;

@@ -123,15 +123,16 @@ describe("protocol validation", () => {
 
 // ---------- end-to-end through a real server ----------
 
-async function startServer() {
+async function startServer(maxRooms?: number) {
   const http = createServer();
-  const rooms = new RoomServer();
+  const rooms = new RoomServer(maxRooms);
   const wss = new WebSocketServer({ server: http, path: "/ws", maxPayload: 64 * 1024 });
   wss.on("connection", (s) => rooms.connect(s));
   await new Promise<void>((r) => http.listen(0, r));
   const port = (http.address() as AddressInfo).port;
   return {
     url: `ws://127.0.0.1:${port}/ws`,
+    boot: rooms.boot,
     close: async () => {
       for (const c of wss.clients) c.terminate();
       rooms.close();
@@ -264,6 +265,30 @@ describe("server", () => {
       [ana, ben].forEach((c) => c.close());
     } finally {
       await srv.close();
+    }
+  });
+
+  it("tells clients which run of the server they reached, and turns people away with 1013 when full", async () => {
+    const one = await startServer(1);
+    const two = await startServer(1);
+    try {
+      expect(one.boot === two.boot).toBe(false); // a restart looks different to clients
+      const ana = new TestClient(one.url, "ana00005", "room-5");
+      await ana.until(() => ana.id !== "");
+      const welcome = ana.inbox.find((m) => m.type === "welcome");
+      expect(welcome && welcome.type === "welcome" ? welcome.boot : "").toBe(one.boot);
+
+      const ben = new TestClient(one.url, "ben00005", "room-6"); // a second room doesn't fit
+      const code = await new Promise<number>((r) => (ben as unknown as { ws: WebSocket }).ws.on("close", (c) => r(c)));
+      expect(code).toBe(1013);
+      expect(ben.inbox.some((m) => m.type === "error" && /full/.test(m.message))).toBe(true);
+
+      const cat = new TestClient(one.url, "cat00005", "room-5"); // an existing room still has space
+      await cat.until(() => cat.id !== "");
+      [ana, cat].forEach((c) => c.close());
+    } finally {
+      await one.close();
+      await two.close();
     }
   });
 });
