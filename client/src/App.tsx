@@ -18,15 +18,33 @@ function roomFromHash(): string {
   return r;
 }
 
-function stored(key: string, make: () => string, storage: Storage = localStorage): string {
-  let v = storage.getItem(key);
-  if (!v) { v = make(); storage.setItem(key, v); }
+// Storage can be switched off (blocked cookies, some private modes); then every
+// read or write throws. The board still works, it just forgets your name.
+function storage(kind: "local" | "session"): Storage | null {
+  try { return kind === "local" ? localStorage : sessionStorage; } catch { return null; }
+}
+function remember(kind: "local" | "session", key: string, value: string) {
+  try { storage(kind)?.setItem(key, value); } catch { /* full or blocked */ }
+}
+function stored(key: string, make: () => string, kind: "local" | "session" = "local"): string {
+  let v: string | null = null;
+  try { v = storage(kind)?.getItem(key) ?? null; } catch { /* blocked */ }
+  if (!v) { v = make(); remember(kind, key, v); }
   return v;
 }
 
 export function App() {
   const room = useMemo(roomFromHash, []);
-  const clientId = useMemo(() => stored("sketchroom.id", randomId, sessionStorage), []);
+  // another room's link pasted into the address bar only changes the hash: start over in that room
+  useEffect(() => {
+    const go = () => {
+      const next = location.hash.slice(1).toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 40);
+      if (next && next !== room) location.reload();
+    };
+    addEventListener("hashchange", go);
+    return () => removeEventListener("hashchange", go);
+  }, [room]);
+  const clientId = useMemo(() => stored("sketchroom.id", randomId, "session"), []);
   const myColor = useMemo(() => stored("sketchroom.color", () => PALETTE[1 + Math.floor(Math.random() * 4)]), []);
 
   const [name, setName] = useState(() => stored("sketchroom.name", randomName));
@@ -71,7 +89,7 @@ export function App() {
         case "welcome": {
           const before = me.current;
           me.current = msg.you;
-          if (msg.you !== clientId) sessionStorage.setItem("sketchroom.id", msg.you);
+          if (msg.you !== clientId) remember("session", "sketchroom.id", msg.you);
           board.load(msg.snapshot);
           // Push everything we have back up. After a reconnect the server may be
           // missing strokes we drew while offline; for ops it already has this
@@ -141,6 +159,7 @@ export function App() {
         }
         case "error":
           console.warn("server:", msg.message);
+          if (/full/.test(msg.message)) flashRef.current(msg.message);
       }
     };
     transport.current = connect(
@@ -163,7 +182,7 @@ export function App() {
   }, [peers]);
 
   useEffect(() => {
-    localStorage.setItem("sketchroom.name", name);
+    remember("local", "sketchroom.name", name);
     const t = setTimeout(() => transport.current?.send({ type: "rename", name }), 400);
     return () => clearTimeout(t);
   }, [name]);
@@ -273,6 +292,8 @@ export function App() {
     setNote(text);
     setTimeout(() => setNote(""), 2200);
   };
+  const flashRef = useRef(flash);
+  flashRef.current = flash;
 
   const copyInvite = async () => {
     try {

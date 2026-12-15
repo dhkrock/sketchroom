@@ -27,7 +27,15 @@ const http = createServer((req, res) => {
     return;
   }
   // static files, with no way to climb out of STATIC_DIR
-  let path = normalize(join(STATIC_DIR, decodeURIComponent(url.pathname)));
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(url.pathname);
+  } catch {
+    // a malformed %-escape; this used to throw and take the whole server down
+    res.writeHead(400, { "content-type": "text/plain" }).end("Bad request");
+    return;
+  }
+  let path = normalize(join(STATIC_DIR, decoded));
   if (path !== STATIC_DIR && !path.startsWith(STATIC_DIR + sep)) {
     res.writeHead(403).end();
     return;
@@ -38,7 +46,8 @@ const http = createServer((req, res) => {
     return;
   }
   res.writeHead(200, { "content-type": TYPES[extname(path)] ?? "application/octet-stream" });
-  createReadStream(path).pipe(res);
+  // a file that vanishes or can't be read between the check and the open mustn't crash the process
+  createReadStream(path).on("error", () => res.destroy()).pipe(res);
 });
 
 const rooms = new RoomServer();

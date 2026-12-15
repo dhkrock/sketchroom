@@ -15,6 +15,7 @@ interface Client {
 const BUCKET = 400; // burst
 const REFILL = 240; // messages per second (a fast stroke sends ~60/s, cursors ~30/s)
 const ROOM_IDLE_MS = 6 * 60 * 60 * 1000;
+const MAX_ROOMS = 5_000; // each holds up to LIMITS.strokesPerRoom strokes in memory
 
 export class Room {
   readonly board = new Board();
@@ -44,9 +45,9 @@ export class RoomServer {
   }
 
   /** Drop rooms nobody has touched in a while so memory doesn't grow forever. */
-  sweep(now = Date.now()) {
+  sweep(now = Date.now(), idleMs = ROOM_IDLE_MS) {
     for (const [id, room] of this.rooms) {
-      if (room.clients.size === 0 && now - room.lastActive > ROOM_IDLE_MS) this.rooms.delete(id);
+      if (room.clients.size === 0 && now - room.lastActive > idleMs) this.rooms.delete(id);
     }
   }
 
@@ -82,6 +83,14 @@ export class RoomServer {
       if (msg.type === "hello") {
         if (client.room) return;
         let room = this.rooms.get(msg.room);
+        if (!room && this.rooms.size >= MAX_ROOMS) {
+          this.sweep(Date.now(), 10 * 60_000); // rooms left empty for 10 minutes make way first
+          if (this.rooms.size >= MAX_ROOMS) {
+            send({ type: "error", message: "the server is full right now; try again later" });
+            socket.close();
+            return;
+          }
+        }
         if (!room) {
           room = new Room(msg.room);
           this.rooms.set(msg.room, room);
